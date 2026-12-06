@@ -33,7 +33,7 @@ export const useDB=()=>useContext(Ctx)
 const read=(k,f)=>{try{return JSON.parse(localStorage.getItem(k))||f}catch{return f}}
 const LBL={students:'O‘quvchi',teachers:'Ustoz',subjects:'Fan',groups:'Guruh',discounts:'Chegirma',payments:'To‘lov',expenses:'Xarajat'}
 const desc=(d,k,r)=>k==='payments'?`${d.students.find(s=>s.id===r.studentId)?.name||'—'}, ${monthLabel(r.month)}, ${formatMoney(r.amount)}`:k==='expenses'?`${r.category}, ${monthLabel(r.month)}, ${formatMoney(r.amount)}`:(r.name||'—')
-const API=import.meta.env.VITE_SUPABASE_URL,AKEY=import.meta.env.VITE_SUPABASE_ANON_KEY,remote=!!(API&&AKEY)
+const API=import.meta.env.VITE_SUPABASE_URL||'https://onzagsuhjwgionxfmzec.supabase.co',AKEY=import.meta.env.VITE_SUPABASE_ANON_KEY||'sb_publishable_wDokicp1CA-9GtxMX25JAQ_qkRyCaTr',remote=!!(API&&AKEY)
 // Yangi (sb_publishable_...) kalit faqat apikey sarlavhasida yuboriladi; eski (eyJ...) kalit Authorization’da ham
 const HDR={apikey:AKEY,...(String(AKEY).startsWith('eyJ')?{Authorization:`Bearer ${AKEY}`}:{}),'Content-Type':'application/json'}
 const pull=async()=>{const r=await fetch(`${API}/rest/v1/app_data?id=eq.1&select=data`,{headers:HDR});if(!r.ok)throw new Error('pull');const j=await r.json();return j[0]?.data||null}
