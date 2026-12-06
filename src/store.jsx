@@ -1,4 +1,4 @@
-import {createContext,useContext,useEffect,useState} from 'react'
+import {createContext,useContext,useEffect,useRef,useState} from 'react'
 import {t,MONTHS,formatMoney} from './uz'
 const KEY='markaz-db-v1',UKEY='markaz-user-v1'
 export const uid=()=>Math.random().toString(36).slice(2,9)
@@ -33,26 +33,46 @@ export const useDB=()=>useContext(Ctx)
 const read=(k,f)=>{try{return JSON.parse(localStorage.getItem(k))||f}catch{return f}}
 const LBL={students:'O‘quvchi',teachers:'Ustoz',subjects:'Fan',groups:'Guruh',discounts:'Chegirma',payments:'To‘lov',expenses:'Xarajat'}
 const desc=(d,k,r)=>k==='payments'?`${d.students.find(s=>s.id===r.studentId)?.name||'—'}, ${monthLabel(r.month)}, ${formatMoney(r.amount)}`:k==='expenses'?`${r.category}, ${monthLabel(r.month)}, ${formatMoney(r.amount)}`:(r.name||'—')
+const API=import.meta.env.VITE_SUPABASE_URL,AKEY=import.meta.env.VITE_SUPABASE_ANON_KEY,remote=!!(API&&AKEY)
+// Yangi (sb_publishable_...) kalit faqat apikey sarlavhasida yuboriladi; eski (eyJ...) kalit Authorization’da ham
+const HDR={apikey:AKEY,...(String(AKEY).startsWith('eyJ')?{Authorization:`Bearer ${AKEY}`}:{}),'Content-Type':'application/json'}
+const pull=async()=>{const r=await fetch(`${API}/rest/v1/app_data?id=eq.1&select=data`,{headers:HDR});if(!r.ok)throw new Error('pull');const j=await r.json();return j[0]?.data||null}
+const push=async data=>{const r=await fetch(`${API}/rest/v1/app_data`,{method:'POST',headers:{...HDR,Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({id:1,data})});if(!r.ok)throw new Error('push')}
+const fill=d=>({expenses:[],audit:[],...d})
 export function Provider({children}){
- const [db,setDb]=useState(()=>({expenses:[],audit:[],...read(KEY,seed())})),[user,setUser]=useState(()=>read(UKEY,null)),[toast,setToast]=useState('')
+ const [db,setDb]=useState(()=>fill(read(KEY,seed()))),[ready,setReady]=useState(!remote),[user,setUser]=useState(()=>read(UKEY,null)),[toast,setToast]=useState(''),[offline,setOffline]=useState(false)
+ const busy=useRef(false)
+ const notify=m=>{setToast(m);setTimeout(()=>setToast(''),2500)}
  useEffect(()=>{try{localStorage.setItem(KEY,JSON.stringify(db))}catch{}},[db])
- const notify=m=>{setToast(m);setTimeout(()=>setToast(''),2200)}
+ // Server bilan sinxronlash: har 8 soniyada va oynaga qaytganda
+ useEffect(()=>{if(!remote)return;let dead=false
+  const sync=async first=>{if(busy.current)return;try{const r=await pull();if(dead)return
+   if(r){const n=fill(r);setDb(o=>JSON.stringify(o)===JSON.stringify(n)?o:n)}else if(first){await push(fill(read(KEY,seed())))}
+   setOffline(false);setReady(true)}catch{if(!dead){setOffline(true);setReady(true)}}}
+  sync(true);const iv=setInterval(()=>sync(false),8000),f=()=>sync(false);window.addEventListener('focus',f)
+  return()=>{dead=true;clearInterval(iv);window.removeEventListener('focus',f)}},[])
+ // Har bir o‘zgarish: avval ekranda, so‘ng eng yangi ma’lumot ustiga qo‘llanib, serverga yoziladi
+ const mutate=async(fn,msg)=>{busy.current=true
+  try{setDb(o=>fn(o));const cur=remote?fill((await pull())||db):db;const next=fn(cur);setDb(next);if(remote)await push(next);msg&&notify(msg)}
+  catch{notify('Server bilan aloqa yo‘q. O‘zgarish saqlanmadi, qayta urinib ko‘ring')}
+  finally{busy.current=false}}
  const log=(d,action,k,text)=>[{id:uid(),time:new Date().toISOString(),user:user?.name||'—',action,entity:LBL[k]||k,text},...(d.audit||[])].slice(0,1000)
- const save=(k,row)=>{setDb(d=>{const old=d[k].find(x=>x.id===row.id);const saved=old?row:{...row,id:uid()}
-  return {...d,[k]:old?d[k].map(x=>x.id===row.id?row:x):[...d[k],saved],audit:log(d,old?'O‘zgartirildi':'Qo‘shildi',k,old?`${desc(d,k,old)} → ${desc(d,k,row)}`:desc(d,k,row))}});notify(t.messages.saved)}
- const remove=(k,id)=>{setDb(d=>{const old=d[k].find(x=>x.id===id);return {...d,[k]:d[k].filter(x=>x.id!==id),audit:log(d,'O‘chirildi',k,old?desc(d,k,old):'—')}});notify(t.messages.deleted)}
- const update=(fn,msg)=>{setDb(fn);msg&&notify(msg)}
- const login=(l,p)=>{const n=l.trim().toLowerCase();let u=null
-  if(n===ADMIN.login.toLowerCase()&&p===(db.adminPassword||ADMIN.password)){const {password,...a}=ADMIN;u=a}
-  else{const tc=db.teachers.find(x=>x.login&&x.login.toLowerCase()===n&&x.password===p);if(tc)u={role:'teacher',teacherId:tc.id,name:tc.name,login:tc.login}}
-  if(!u)return false;localStorage.setItem(UKEY,JSON.stringify(u));setUser(u);return true}
+ const save=(k,row)=>mutate(d=>{const old=d[k].find(x=>x.id===row.id);const saved=old?row:{...row,id:uid()}
+  return {...d,[k]:old?d[k].map(x=>x.id===row.id?row:x):[...d[k],saved],audit:log(d,old?'O‘zgartirildi':'Qo‘shildi',k,old?`${desc(d,k,old)} → ${desc(d,k,row)}`:desc(d,k,row))}},t.messages.saved)
+ const remove=(k,id)=>mutate(d=>{const old=d[k].find(x=>x.id===id);return {...d,[k]:d[k].filter(x=>x.id!==id),audit:log(d,'O‘chirildi',k,old?desc(d,k,old):'—')}},t.messages.deleted)
+ const update=(fn,msg)=>mutate(fn,msg)
+ const login=async(l,p)=>{const n=l.trim().toLowerCase();let d=db;if(remote){try{d=fill((await pull())||db)}catch{}}
+  let u=null
+  if(n===ADMIN.login.toLowerCase()&&p===(d.adminPassword||ADMIN.password)){const {password,...a}=ADMIN;u=a}
+  else{const tc=d.teachers.find(x=>x.login&&x.login.toLowerCase()===n&&x.password===p);if(tc)u={role:'teacher',teacherId:tc.id,name:tc.name,login:tc.login}}
+  if(!u)return false;setDb(d);localStorage.setItem(UKEY,JSON.stringify(u));setUser(u);return true}
  const logout=()=>{localStorage.removeItem(UKEY);setUser(null)}
  const changePassword=(oldP,newP)=>{
-  if(user.role==='admin'){if(oldP!==(db.adminPassword||ADMIN.password))return false;setDb(d=>({...d,adminPassword:newP}))}
-  else{const tc=db.teachers.find(x=>x.id===user.teacherId);if(!tc||tc.password!==oldP)return false;setDb(d=>({...d,teachers:d.teachers.map(x=>x.id===tc.id?{...x,password:newP}:x)}))}
-  notify(t.messages.updated);return true}
- const reset=()=>{setDb(seed());notify(t.messages.updated)}
+  if(user.role==='admin'){if(oldP!==(db.adminPassword||ADMIN.password))return false;mutate(d=>({...d,adminPassword:newP}),t.messages.updated)}
+  else{const tc=db.teachers.find(x=>x.id===user.teacherId);if(!tc||tc.password!==oldP)return false;mutate(d=>({...d,teachers:d.teachers.map(x=>x.id===tc.id?{...x,password:newP}:x)}),t.messages.updated)}
+  return true}
+ const reset=()=>mutate(()=>fill(seed()),t.messages.updated)
  const isT=user?.role==='teacher'
  const groups=isT?db.groups.filter(g=>g.teacherId===user.teacherId):db.groups
  const students=isT?db.students.filter(s=>groups.some(g=>g.id===s.groupId)):db.students
- return <Ctx.Provider value={{db,user,save,remove,update,login,logout,reset,changePassword,groups,students}}>{children}{toast&&<div className="toast">{toast}</div>}</Ctx.Provider>}
+ return <Ctx.Provider value={{db,user,save,remove,update,login,logout,reset,changePassword,groups,students}}>{ready?children:<div className="login"><p>{t.app.loading}</p></div>}{toast&&<div className="toast">{toast}</div>}{offline&&<div className="toast" style={{left:22,right:'auto',background:'#ef4444',color:'#fff'}}>Server bilan aloqa yo‘q</div>}</Ctx.Provider>}
