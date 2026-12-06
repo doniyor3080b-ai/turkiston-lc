@@ -1,4 +1,5 @@
 import {useState} from 'react'
+import * as XLSX from 'xlsx'
 import {BarChart,Bar,XAxis,YAxis,Tooltip,Legend,PieChart,Pie,Cell,ResponsiveContainer,CartesianGrid} from 'recharts'
 import {t,formatMoney,formatDate,formatPhone,formatPercent,formatNumber,attendanceLabel,paymentStatusLabel,exportLabels,formatDateTime} from './uz'
 import {useDB,debtRows,monthOptions,monthLabel,ym,iso,ADMIN_LOGIN,totalDebts,shiftMonth,uid} from './store'
@@ -9,9 +10,25 @@ const c=(label,render)=>({label,render})
 const ST={active:'Faol',paused:'To‘xtatgan',left:'Ketgan'}
 const mOpts=()=>monthOptions().map(m=>({value:m,label:monthLabel(m)}))
 
+
+// Zaxira nusxa: shu paytgacha bo‘lgan barcha to‘lovlar va qarzdorliklar — bitta Excel fayl (3 varaq)
+function backupExcel(db){
+ const gOf=s=>nm(db.groups,s?.groupId)
+ const pay=[...db.payments].sort((a,b)=>a.date.localeCompare(b.date)).map((p,i)=>{const s=db.students.find(x=>x.id===p.studentId);return [i+1,formatDate(p.date),s?.name||'—',gOf(s),monthLabel(p.month),p.amount]})
+ const all=db.students.map(s=>({s,...totalDebts(db,s)})).filter(r=>r.total>0)
+ const debts=all.map((r,i)=>[i+1,r.s.name,gOf(r.s),r.total,r.list.map(x=>`${monthLabel(x.m)}: ${formatMoney(x.debt)}`).join('; ')])
+ const det=[];all.forEach(r=>r.list.forEach(x=>det.push([r.s.name,gOf(r.s),monthLabel(x.m),x.due,x.paid,x.debt])))
+ const wb=XLSX.utils.book_new()
+ const add=(name,head,rows,w)=>{const ws=XLSX.utils.aoa_to_sheet([head,...rows]);ws['!cols']=w.map(x=>({wch:x}));XLSX.utils.book_append_sheet(wb,ws,name)}
+ add('To‘lovlar',[t.fields.number,t.fields.date,t.fields.fullName,t.fields.group,t.fields.month,'Summa (so‘m)'],[...pay,['','Jami','','','',pay.reduce((a,r)=>a+r[5],0)]],[6,12,28,20,16,16])
+ add('Qarzdorliklar',[t.fields.number,t.fields.fullName,t.fields.group,'Umumiy qarz (so‘m)','Qarz oylari'],[...debts,['','Jami','',all.reduce((a,r)=>a+r.total,0),'']],[6,28,20,18,60])
+ add('Oylik qarzlar',[t.fields.fullName,t.fields.group,t.fields.month,'Hisoblangan (so‘m)','To‘langan (so‘m)','Qarz (so‘m)'],det,[28,20,16,18,16,14])
+ XLSX.writeFile(wb,`Turkiston-LC-zaxira-${iso()}.xlsx`)
+}
+
 export function Login(){
  const {login}=useDB(),[l,setL]=useState(''),[p,setP]=useState(''),[e,setE]=useState('')
- const go=ev=>{ev.preventDefault();if(!l||!p)return setE(t.validation.required);login(l,p)||setE(t.auth.loginFailed)}
+ const go=async ev=>{ev.preventDefault();if(!l||!p)return setE(t.validation.required);(await login(l,p))||setE(t.auth.loginFailed)}
  return <div className="login"><form className="md" onSubmit={go} noValidate><h2>{t.auth.loginTitle}</h2>
  <label>{t.auth.username}<input value={l} autoComplete="username" onChange={e=>setL(e.target.value)}/></label>
  <label>{t.auth.password}<input type="password" value={p} autoComplete="current-password" onChange={e=>setP(e.target.value)}/></label>
@@ -106,6 +123,7 @@ export function Debts(){
  const full=[...rows.map((r,i)=>[i+1,r.s.name,nm(db.groups,r.s.groupId),formatMoney(r.total),txt(r)]),['',t.app.total,'',formatMoney(sum),'']]
  const title=`${t.reports.debts}${gid?' — '+nm(db.groups,gid):''}`
  return <div><div className="row bar"><h2>{t.nav.debts}</h2><div className="row"><div style={{minWidth:200}}><Select value={gid} onChange={setG} options={opt(db.groups)} ph="Barcha guruhlar"/></div>
+ <button className="btn blue" onClick={()=>backupExcel(db)}>Zaxira nusxa (Excel)</button>
  <button className="btn" onClick={()=>toExcel(exportLabels.sheetNames.debts,head,full)}>{t.actions.exportExcel}</button><button className="btn" onClick={()=>toPdf(title,head,full)}>{t.actions.exportPdf}</button></div></div>
  <div className="cards"><div className="card">{t.reports.totalDebt}<b>{formatMoney(sum)}</b></div><div className="card">Qarzdor o‘quvchilar<b>{rows.length}</b></div></div>
  <div className="wrap"><table><thead><tr>{head.map(h=><th key={h}>{h}</th>)}</tr></thead>
@@ -119,7 +137,8 @@ export function Settings(){
  <label>O‘quv markazi nomi<input value={n} onChange={ev=>setN(ev.target.value)}/>{e&&<span className="err">{e}</span>}</label>
  <div className="row"><button className="btn blue" onClick={()=>n.trim()?(setE(''),update(d=>({...d,center:n.trim()}),t.messages.saved)):setE(t.validation.required)}>{t.actions.save}</button>
  <button className="btn red" onClick={()=>setAsk(true)}>Ma’lumotlarni dastlabki holatga qaytarish</button></div>
- <p><small>Ma’lumotlar faqat shu brauzerda saqlanadi.</small></p></div>
+ <p><small>Ma’lumotlar serverda saqlanadi.</small></p></div>
+ <div className="card" style={{maxWidth:460,marginTop:14}}><h4>Zaxira nusxa</h4><p>Shu paytgacha bo‘lgan barcha to‘lovlar va qarzdorliklarni bitta Excel faylga yuklab oladi. Har oy bir marta yuklab olib, saqlab qo‘ying.</p><button className="btn blue" onClick={()=>backupExcel(db)}>Zaxira nusxani yuklab olish</button></div>
  {ask&&<Confirm onNo={()=>setAsk(false)} onYes={()=>{reset();setAsk(false)}}/>}</div>}
 
 export function Expenses(){
